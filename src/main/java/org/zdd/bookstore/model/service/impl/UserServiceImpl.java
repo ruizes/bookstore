@@ -1,14 +1,17 @@
 package org.zdd.bookstore.model.service.impl;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.apache.shiro.authc.AuthenticationInfo;
 import org.apache.shiro.cache.Cache;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.util.DigestUtils;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.util.StringUtils;
 import org.zdd.bookstore.common.pojo.BSResult;
+import org.zdd.bookstore.common.utils.PasswordStrengthUtils;
 import org.zdd.bookstore.common.utils.BSResultUtil;
 import org.zdd.bookstore.config.UserResourceProperties;
 import org.zdd.bookstore.model.dao.StoreMapper;
@@ -31,6 +34,8 @@ import java.util.UUID;
  */
 @Service
 public class UserServiceImpl implements IUserService {
+
+    private static final Logger logger = LoggerFactory.getLogger(UserServiceImpl.class);
 
     @Autowired
     private UserMapper userMapper;
@@ -56,6 +61,9 @@ public class UserServiceImpl implements IUserService {
     @Value("${business.role-id}")
     private String businessRole;
 
+    @Autowired
+    private BCryptPasswordEncoder passwordEncoder;
+
     @Override
     public BSResult login(String username, String password) {
         //根据用户名查询用户信息
@@ -71,7 +79,7 @@ public class UserServiceImpl implements IUserService {
         //若不为空，取用户信息
         User user = users.get(0);
 
-        if (!DigestUtils.md5DigestAsHex(password.getBytes()).equals(user.getPassword())) {
+        if (!passwordEncoder.matches(password, user.getPassword())) {
             return BSResultUtil.build(400, "用户名或密码错误");
         }
 
@@ -108,8 +116,14 @@ public class UserServiceImpl implements IUserService {
     @Override
     @Transactional
     public BSResult saveUser(User user) {
+        // 密码强度校验
+        if (!PasswordStrengthUtils.validatePasswordStrength(user.getPassword())) {
+            return BSResultUtil.build(400, PasswordStrengthUtils.getPasswordStrengthMessage(user.getPassword()));
+        }
 
-        user.setPassword(DigestUtils.md5DigestAsHex(user.getPassword().getBytes()));
+        logger.info("Encrypting password for new user: {}", user.getUsername());
+        logger.info("Encrypting password for user: {}", user.getUsername());
+        user.setPassword(passwordEncoder.encode(user.getPassword()));
         user.setCode(UUID.randomUUID().toString());
         //刚刚注册的用户处于未激活状态
         user.setActive(userResourceProperties.getIsNotActive());
@@ -177,7 +191,7 @@ public class UserServiceImpl implements IUserService {
     @Override
     public User addUser(User user) {
         user.setActive("1");
-        user.setPassword(DigestUtils.md5DigestAsHex(user.getPassword().getBytes()));
+        user.setPassword(passwordEncoder.encode(user.getPassword()));
         user.setCreated(new Date());
         user.setUpdated(new Date());
         userMapper.insert(user);
@@ -186,10 +200,15 @@ public class UserServiceImpl implements IUserService {
 
     @Override
     public BSResult updateUser(User user) {
-        if (StringUtils.isEmpty(user.getPassword())) {
-            user.setPassword(null);
+        if (!StringUtils.isEmpty(user.getPassword())) {
+            // 密码强度校验
+            if (!PasswordStrengthUtils.validatePasswordStrength(user.getPassword())) {
+                return BSResultUtil.build(400, PasswordStrengthUtils.getPasswordStrengthMessage(user.getPassword()));
+            }
+            logger.info("Encrypting new password for user: {}", user.getUsername());
+            user.setPassword(passwordEncoder.encode(user.getPassword()));
         } else {
-            user.setPassword(DigestUtils.md5DigestAsHex(user.getPassword().getBytes()));
+            user.setPassword(null);
         }
         userMapper.updateByPrimaryKeySelective(user);
         return BSResultUtil.build(200, "保存成功");
@@ -234,8 +253,13 @@ public class UserServiceImpl implements IUserService {
     public BSResult compareAndChange(int userId, String oldPassword, String newPassword) {
         User user = userMapper.selectByPrimaryKey(userId);
         String password = user.getPassword();
-        if (password.equals(DigestUtils.md5DigestAsHex(oldPassword.getBytes()))) {
-            user.setPassword(DigestUtils.md5DigestAsHex(newPassword.getBytes()));
+        if (passwordEncoder.matches(oldPassword, password)) {
+            // 密码强度校验
+            if (!PasswordStrengthUtils.validatePasswordStrength(newPassword)) {
+                return BSResultUtil.build(400, PasswordStrengthUtils.getPasswordStrengthMessage(newPassword));
+            }
+            logger.info("Encrypting new password for user: {}", user.getUsername());
+            user.setPassword(passwordEncoder.encode(newPassword));
             userMapper.updateByPrimaryKeySelective(user);
             Cache<Object, AuthenticationInfo> authenticationCache = myShiroRealm.getAuthenticationCache();
             if (authenticationCache != null) {
